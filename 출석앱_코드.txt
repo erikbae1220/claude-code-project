@@ -1,0 +1,325 @@
+/**
+ * 동북아선교팀 2027 일정 · 출석 체크
+ * 구글 시트 > 확장 프로그램 > Apps Script 에 이 내용 전체를 붙여넣고 웹 앱으로 배포하세요.
+ * 링크를 처음 열면 시트에 [일정] [명단] [출석] 탭이 자동으로 만들어집니다.
+ * 그 다음부터 일정과 명단은 시트에서 고치면 링크 화면에 바로 반영됩니다.
+ */
+const TIME = '18:20';
+const PLACE = '조이어스교회 4층 목양실';
+const HEAD = {
+  '일정': ['ID', '월', '날짜', '구분', '제목', '시간', '장소', '메모'],
+  '명단': ['이름', '등록일'],
+  '출석': ['일정ID', '날짜', '이름', '상태', '체크시각']
+};
+
+function doGet() {
+  locked_(function () { book_(); });
+  return HtmlService.createHtmlOutput(PAGE)
+    .setTitle('동북아선교팀 2027')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+/* ---------- 화면에서 부르는 기능 ---------- */
+
+function getState() {
+  return state_(book_());
+}
+
+function addMember(name) {
+  name = String(name || '').trim().replace(/\s+/g, ' ');
+  if (!/^[가-힣A-Za-z][가-힣A-Za-z0-9 ]{0,19}$/.test(name)) throw new Error('이름은 한글이나 영문으로 20자까지 쓸 수 있어요.');
+  return locked_(function () {
+    const ss = book_();
+    if (members_(ss).indexOf(name) < 0) append_(ss.getSheetByName('명단'), [name, now_('yyyy-MM-dd')]);
+    return state_(ss);
+  });
+}
+
+function mark(id, name, status) {
+  if (['참석', '불참', ''].indexOf(status) < 0) throw new Error('잘못된 상태입니다.');
+  return locked_(function () {
+    const ss = book_();
+    const ev = events_(ss).filter(function (e) { return e.id === id; })[0];
+    if (!ev || !ev.date || ev.kind === '휴무') throw new Error('지금은 체크할 수 없는 일정이에요.');
+    if (members_(ss).indexOf(name) < 0) throw new Error('명단에 없는 이름이에요. 이름을 다시 선택해 주세요.');
+    const sh = ss.getSheetByName('출석');
+    const rows = rows_(sh);
+    let at = -1;
+    rows.forEach(function (r, i) { if (String(r[0]) === id && String(r[2]).trim() === name) at = i; });
+    const row = [id, ev.date, name, status, now_('yyyy-MM-dd HH:mm')];
+    if (at < 0) append_(sh, row);
+    else sh.getRange(at + 2, 1, 1, row.length).setNumberFormat('@').setValues([row]);
+    return state_(ss);
+  });
+}
+
+/* ---------- 시트 읽기 · 쓰기 ---------- */
+
+function locked_(fn) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try { const out = fn(); SpreadsheetApp.flush(); return out; } finally { lock.releaseLock(); }
+}
+
+function now_(fmt) { return Utilities.formatDate(new Date(), 'Asia/Seoul', fmt); }
+
+function book_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  Object.keys(HEAD).forEach(function (n) {
+    if (ss.getSheetByName(n)) return;
+    const sh = ss.insertSheet(n);
+    const rows = [HEAD[n]].concat(n === '일정' ? plan_() : []);
+    sh.getRange(1, 1, sh.getMaxRows(), HEAD[n].length).setNumberFormat('@');
+    sh.getRange(1, 1, rows.length, HEAD[n].length).setValues(rows);
+    sh.getRange(1, 1, 1, HEAD[n].length).setFontWeight('bold').setBackground('#f4d9c6');
+    sh.setFrozenRows(1);
+  });
+  return ss;
+}
+
+function rows_(sh) {
+  const n = sh.getLastRow() - 1;
+  return n > 0 ? sh.getRange(2, 1, n, sh.getLastColumn()).getValues() : [];
+}
+
+function append_(sh, row) {
+  const at = sh.getLastRow() + 1;
+  if (at > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 50);
+  sh.getRange(at, 1, 1, row.length).setNumberFormat('@').setValues([row]);
+}
+
+// 2027-3-6, 2027.3.6, 2027/3/6, 3/6 어떻게 적어도 2027-03-06 으로 읽습니다.
+function date_(v) {
+  if (v instanceof Date) return Utilities.formatDate(v, SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone(), 'yyyy-MM-dd');
+  const n = String(v).match(/\d+/g) || [];
+  if (n.length === 2) n.unshift('2027');
+  if (n.length !== 3 || n[0].length !== 4) return '';
+  return n[0] + '-' + ('0' + n[1]).slice(-2) + '-' + ('0' + n[2]).slice(-2);
+}
+
+function time_(v) {
+  return v instanceof Date ? Utilities.formatDate(v, SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone(), 'HH:mm') : String(v);
+}
+
+function events_(ss) {
+  return rows_(ss.getSheetByName('일정')).filter(function (r) { return String(r[4]).trim(); }).map(function (r) {
+    const date = date_(r[2]);
+    return {
+      id: String(r[0]) || date + '-' + r[4],
+      month: date ? Number(date.slice(5, 7)) : parseInt(r[1], 10) || 12,
+      date: date, kind: String(r[3]).trim(), title: String(r[4]).trim(),
+      time: time_(r[5]), place: String(r[6]), memo: String(r[7])
+    };
+  }).sort(function (a, b) {
+    return a.month - b.month || (a.date || '9').localeCompare(b.date || '9');
+  });
+}
+
+function members_(ss) {
+  return rows_(ss.getSheetByName('명단')).map(function (r) { return String(r[0]).trim(); })
+    .filter(function (n, i, a) { return n && a.indexOf(n) === i; });
+}
+
+function state_(ss) {
+  const marks = {};
+  rows_(ss.getSheetByName('출석')).forEach(function (r) {
+    const id = String(r[0]);
+    if (!marks[id]) marks[id] = {};
+    marks[id][String(r[2]).trim()] = String(r[3]).trim();
+  });
+  return { today: now_('yyyy-MM-dd'), events: events_(ss), members: members_(ss), marks: marks };
+}
+
+/* ---------- 2027년 기본 일정 ---------- */
+
+function plan_() {
+  const study = ['십자가와 부활', '말씀과 기도', '구원의 확신과 성령', '시험과 순종'];
+  const off = { '2027-01-28': '쉬는 주', '2027-02-11': '구정 주간' };
+  const holiday = { '2027-05-13': '부처님오신날 공휴일', '2027-09-16': '추석 연휴' };
+  const out = [];
+  let part = 0;
+  for (let t = Date.UTC(2027, 0, 14); t <= Date.UTC(2027, 11, 30); t += 7 * 86400000) {
+    const d = new Date(t).toISOString().slice(0, 10);
+    const id = 'w' + d.slice(5, 7) + d.slice(8);
+    const m = String(Number(d.slice(5, 7)));
+    if (off[d]) out.push([id, m, d, '휴무', '모임 없음', '', '', off[d]]);
+    else if (part < study.length) { out.push([id, m, d, '성경공부', study[part], TIME, PLACE, (part + 1) + '과 · 나눔 · 기도']); part++; }
+    else out.push([id, m, d, '나눔', '생명의 삶', TIME, PLACE, '나눔 · 기도' + (holiday[d] ? ' · ' + holiday[d] : '')]);
+  }
+  [
+    ['v01', '1', '전망대', '오두산 통일전망대 · 애기봉', '파주 · 김포'],
+    ['p02', '2', '프로젝트', 'NK 프로젝트', '연 1회'],
+    ['v03', '3', '전망대', '강화평화전망대', '강화'],
+    ['v05', '5', '전망대', '도라전망대', '파주'],
+    ['v07', '7', '전망대', '태풍전망대 · 열쇠전망대', '연천'],
+    ['o08', '8', '아웃리치', '여름 GAGA 아웃리치', ''],
+    ['v09', '9', '전망대', '철원평화전망대 · 승리전망대', '철원'],
+    ['v11', '11', '전망대', '을지전망대 · 고성 통일전망대', '양구 · 고성']
+  ].forEach(function (e) { out.push([e[0], e[1], '', e[2], e[3], '', e[4], '']); });
+  return out;
+}
+
+/* ---------- 화면 ---------- */
+
+const PAGE = String.raw`<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Gothic+A1:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#1f2440;--soft:#5a5f78;--line:#dfe0e8;--hill:#2b3766;--go:#c93a1e;--sky:#f7b58c;--wash:#fdf0e7}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:#fff;color:var(--ink);font:16px/1.55 "Gothic A1","Apple SD Gothic Neo","Malgun Gothic",sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;min-height:44px;border:1.5px solid var(--line);background:#fff;border-radius:8px;padding:6px 16px;font-weight:600}
+button:focus-visible,input:focus-visible{outline:3px solid #6d8cff;outline-offset:2px}
+button:disabled{opacity:.5;cursor:wait}
+.in{max-width:760px;margin:auto;padding:0 18px}
+header{position:relative;background:linear-gradient(#f7b58c,#fbdcc4 75%);padding:20px 0 118px;overflow:hidden}
+header svg{position:absolute;left:0;bottom:-1px;width:100%;height:150px}
+header .in{position:relative}
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.top b{font-weight:800}
+#me{background:#ffffffb0;border-color:transparent}
+h1{font-size:clamp(32px,8vw,46px);line-height:1.1;font-weight:800;margin:22px 0 8px}
+#when{font-size:19px;font-weight:600;margin:0}#where{margin:2px 0 0}
+#now{margin-top:-62px;position:relative}
+.box{background:#fff;border-radius:14px;padding:18px;box-shadow:0 8px 28px #1f244030}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.two button{min-height:60px;font-size:19px;font-weight:800}
+button[aria-pressed=true].y{background:var(--go);border-color:var(--go);color:#fff}
+button[aria-pressed=true].n{background:var(--hill);border-color:var(--hill);color:#fff}
+.who{margin:14px 0 0;color:var(--soft)}.who strong{color:var(--ink)}
+nav{display:flex;gap:8px;margin:28px 0 8px}
+nav button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:#fff}
+h2{font-size:24px;line-height:1.2;font-weight:800;margin:30px 0 4px}
+ul{list-style:none;margin:0;padding:0}
+#plan li{display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:10px;align-items:center;padding:11px 0;border-bottom:1px solid var(--line)}
+#plan .d{font-weight:800;font-size:17px;line-height:1.25}#plan .d small{display:block;font-weight:400;color:var(--soft)}
+#plan p{margin:0;font-weight:600;line-height:1.35}#plan p small{display:block;font-weight:400;color:var(--soft);font-size:14px}
+#plan .ev{background:var(--wash);margin:6px -10px;padding:14px 10px;border:0;border-radius:10px}#plan .ev p{font-size:18px;font-weight:800}
+#plan .off{color:var(--soft)}
+.seg{display:flex;gap:6px}.seg button{padding:4px 11px;font-size:15px}
+.tbd{font-size:14px;color:var(--go);font-weight:600}
+#team li{padding:12px 0;border-bottom:1px solid var(--line)}#team .r{display:flex;justify-content:space-between;gap:12px;font-weight:600}
+.bar{height:10px;border-radius:5px;background:var(--wash);margin-top:7px;overflow:hidden}.bar i{display:block;height:100%;background:var(--go)}
+.names{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 18px}
+form{display:flex;gap:8px}form input{flex:1;height:48px;border:1.5px solid var(--line);border-radius:8px;padding:0 12px}form button{background:var(--go);border-color:var(--go);color:#fff;flex:none}
+#msg{position:fixed;left:16px;right:16px;bottom:18px;margin:auto;max-width:420px;background:var(--ink);color:#fff;border-radius:10px;padding:13px 16px;text-align:center}
+footer{height:90px}
+</style></head><body>
+<header>
+<svg viewBox="0 0 800 150" preserveAspectRatio="none" aria-hidden="true">
+<path fill="#e59a86" d="M0 84Q80 50 170 78Q270 48 380 82Q520 44 640 70Q720 58 800 80V150H0Z"/>
+<path fill="#a2708a" d="M0 98Q90 58 190 86T380 70T560 92T800 58V150H0Z"/>
+<path fill="#2b3766" d="M0 122Q130 84 270 112T540 104T800 112V150H0Z"/></svg>
+<div class="in"><div class="top"><b>동북아선교팀 2027</b><button id="me" hidden></button></div>
+<h1 id="title">불러오는 중</h1><p id="when"></p><p id="where"></p></div>
+</header>
+<div class="in">
+<section id="now" class="box">
+<div id="pick" hidden><strong>이름을 선택해 주세요</strong><div class="names" id="names"></div>
+<form id="join"><input id="newname" maxlength="20" autocomplete="name" placeholder="명단에 없으면 이름 입력" aria-label="새 이름"><button>등록</button></form></div>
+<div id="check" hidden><div class="two" id="big"></div><p class="who" id="who"></p></div>
+<p id="wait" style="margin:0">일정을 가져오고 있어요.</p>
+</section>
+<nav id="tabs" hidden><button id="t-plan" aria-pressed="true">연간 일정</button><button id="t-team" aria-pressed="false">출석 현황</button></nav>
+<section id="plan"></section><section id="team" hidden></section>
+</div><footer></footer>
+<div id="msg" role="status" hidden></div>
+<script>
+{
+const $ = function (i) { return document.getElementById(i); };
+const DAY = ['일','월','화','수','목','금','토'];
+let S = null, me = '', busy = false, timer = 0;
+try { me = localStorage.getItem('nea-name') || ''; } catch (e) {}
+
+const el = function (tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+const dow = function (d) { const p = d.split('-').map(Number); return DAY[new Date(p[0], p[1] - 1, p[2]).getDay()]; };
+const md = function (d) { return Number(d.slice(5, 7)) + '/' + Number(d.slice(8)); };
+const clock = function (t) { const p = t.split(':').map(Number); return p.length < 2 || isNaN(p[0]) ? t : (p[0] < 12 ? '오전 ' : '오후 ') + (p[0] % 12 || 12) + '시' + (p[1] ? ' ' + p[1] + '분' : ''); };
+const live = function (e) { return e.date && e.kind !== '휴무'; };
+const st = function (e, n) { return (S.marks[e.id] || {})[n] || ''; };
+const say = function (t) { $('msg').textContent = t; $('msg').hidden = false; clearTimeout(timer); timer = setTimeout(function () { $('msg').hidden = true; }, 3000); };
+
+const call = function (fn, args, done) {
+  if (busy) return; busy = true;
+  document.querySelectorAll('button').forEach(function (b) { b.disabled = true; });
+  const end = function () { busy = false; document.querySelectorAll('button').forEach(function (b) { b.disabled = false; }); };
+  const run = google.script.run.withSuccessHandler(function (s) { S = s; end(); if (done) done(); draw(); })
+    .withFailureHandler(function (e) { end(); say(String(e.message || e).replace(/^\w*Error: /, '')); if (!S) { $('title').textContent = '연결하지 못했어요'; $('wait').textContent = '잠시 후 링크를 다시 열어 주세요.'; } });
+  run[fn].apply(run, args);
+};
+const setMe = function (n) { me = n; try { localStorage.setItem('nea-name', n); } catch (e) {} };
+
+const pair = function (box, e) {
+  [['참석', 'y'], ['불참', 'n']].forEach(function (x) {
+    const on = !!me && st(e, me) === x[0], b = el('button', x[1], x[0]);
+    b.setAttribute('aria-pressed', on);
+    b.setAttribute('aria-label', md(e.date) + ' ' + e.title + ' ' + x[0]);
+    b.onclick = function () {
+      if (!me) { say('먼저 이름을 선택해 주세요.'); scrollTo(0, 0); return; }
+      call('mark', [e.id, me, on ? '' : x[0]], function () { say(on ? '체크를 취소했어요.' : md(e.date) + ' ' + x[0] + '으로 저장했어요.'); });
+    };
+    box.append(b);
+  });
+};
+
+const draw = function () {
+  if (S.members.indexOf(me) < 0) me = '';
+  const next = S.events.filter(function (e) { return live(e) && e.date >= S.today; })[0];
+  $('wait').hidden = true; $('tabs').hidden = false;
+  $('title').textContent = next ? next.title : '2027년 모임을 모두 마쳤어요';
+  $('when').textContent = next ? (next.date === S.today ? '오늘, ' : '') + Number(next.date.slice(5, 7)) + '월 ' + Number(next.date.slice(8)) + '일 ' + dow(next.date) + '요일 ' + clock(next.time) : '';
+  $('where').textContent = next ? next.place : '';
+  $('me').hidden = !me; $('me').textContent = me + ' · 변경';
+  $('pick').hidden = !!me; $('check').hidden = !me;
+
+  $('names').replaceChildren.apply($('names'), S.members.map(function (n) { const b = el('button', '', n); b.onclick = function () { setMe(n); draw(); }; return b; }));
+  $('big').replaceChildren(); $('who').replaceChildren();
+  if (next) {
+    pair($('big'), next);
+    const by = function (s) { return S.members.filter(function (n) { return st(next, n) === s; }); };
+    [['참석', by('참석')], ['불참', by('불참')], ['미응답', by('')]].forEach(function (g) {
+      if (!g[1].length) return;
+      const d = el('span'); d.style.display = 'block'; d.append(el('strong', '', g[0] + ' ' + g[1].length + '명 '), g[1].join(', ')); $('who').append(d);
+    });
+  } else $('who').textContent = '아래 일정에서 지난 모임의 출석을 고칠 수 있어요.';
+
+  const plan = $('plan'); plan.replaceChildren(); let m = 0, ul;
+  S.events.forEach(function (e) {
+    if (e.month !== m) { m = e.month; ul = el('ul'); plan.append(el('h2', '', m + '월'), ul); }
+    const special = ['성경공부', '나눔', '휴무'].indexOf(e.kind) < 0;
+    const li = el('li', e.kind === '휴무' ? 'off' : special ? 'ev' : '');
+    const d = el('div', 'd', e.date ? md(e.date) : e.month + '월'); if (e.date) d.append(el('small', '', dow(e.date)));
+    const p = el('p', '', e.title);
+    const sub = special ? [e.kind, e.place, e.time && clock(e.time), e.memo] : [e.memo];
+    p.append(el('small', '', sub.filter(Boolean).join(' · ')));
+    li.append(d, p);
+    if (live(e)) { const s = el('div', 'seg'); pair(s, e); li.append(s); }
+    else li.append(el('span', e.kind === '휴무' ? '' : 'tbd', e.kind === '휴무' ? '' : '날짜 미정'));
+    ul.append(li);
+  });
+
+  const past = S.events.filter(function (e) { return live(e) && e.date <= S.today; });
+  const team = $('team'); team.replaceChildren(el('h2', '', past.length ? '지금까지 모임 ' + past.length + '번' : '첫 모임 후부터 집계돼요'));
+  const tl = el('ul'); team.append(tl);
+  S.members.forEach(function (n) {
+    const c = past.filter(function (e) { return st(e, n) === '참석'; }).length, li = el('li'), r = el('div', 'r');
+    r.append(el('span', '', n), el('span', '', c + '번 참석')); li.append(r);
+    const b = el('div', 'bar'), i = el('i'); i.style.width = (past.length ? c / past.length * 100 : 0) + '%'; b.append(i); li.append(b); tl.append(li);
+  });
+  if (!S.members.length) tl.append(el('li', '', '아직 등록한 사람이 없어요.'));
+};
+
+$('me').onclick = function () { me = ''; try { localStorage.removeItem('nea-name'); } catch (e) {} draw(); };
+$('join').onsubmit = function (ev) {
+  ev.preventDefault(); const n = $('newname').value.trim().replace(/\s+/g, ' ');
+  if (!n) { say('이름을 입력해 주세요.'); return; }
+  call('addMember', [n], function () { setMe(n); $('newname').value = ''; });
+};
+['plan', 'team'].forEach(function (k) { $('t-' + k).onclick = function () {
+  ['plan', 'team'].forEach(function (x) { $(x).hidden = x !== k; $('t-' + x).setAttribute('aria-pressed', x === k); });
+}; });
+call('getState', []);
+}
+</script></body></html>`;
