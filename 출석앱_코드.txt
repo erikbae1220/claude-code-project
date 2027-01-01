@@ -198,6 +198,7 @@ ul{list-style:none;margin:0;padding:0}
 #plan .ev{background:var(--wash);margin:6px -10px;padding:14px 10px;border:0;border-radius:10px}#plan .ev p{font-size:18px;font-weight:800}
 #plan .off{color:var(--soft)}
 .seg{display:flex;gap:6px}.seg button{padding:4px 11px;font-size:15px}
+.word{display:inline-block;padding:8px 0;font-size:15px;font-weight:600;color:var(--go);text-underline-offset:3px}
 .tbd{font-size:14px;color:var(--go);font-weight:600}
 #team li{padding:12px 0;border-bottom:1px solid var(--line)}#team .r{display:flex;justify-content:space-between;gap:12px;font-weight:600}
 .bar{height:10px;border-radius:5px;background:var(--wash);margin-top:7px;overflow:hidden}.bar i{display:block;height:100%;background:var(--go)}
@@ -237,6 +238,8 @@ const dow = function (d) { const p = d.split('-').map(Number); return DAY[new Da
 const md = function (d) { return Number(d.slice(5, 7)) + '/' + Number(d.slice(8)); };
 const clock = function (t) { const p = t.split(':').map(Number); return p.length < 2 || isNaN(p[0]) ? t : (p[0] < 12 ? '오전 ' : '오후 ') + (p[0] % 12 || 12) + '시' + (p[1] ? ' ' + p[1] + '분' : ''); };
 const live = function (e) { return e.date && e.kind !== '휴무'; };
+// 생명의 삶은 날짜를 주소 끝에 붙이면 그날 본문이 열립니다.
+const word = function (date, text) { const a = el('a', 'word', text); a.href = 'https://www.duranno.com/qt/view/bible.asp?qtDate=' + date; a.target = '_blank'; a.rel = 'noopener'; return a; };
 const st = function (e, n) { return (S.marks[e.id] || {})[n] || ''; };
 const say = function (t) { $('msg').textContent = t; $('msg').hidden = false; clearTimeout(timer); timer = setTimeout(function () { $('msg').hidden = true; }, 3000); };
 
@@ -293,6 +296,7 @@ const draw = function () {
     const p = el('p', '', e.title);
     const sub = special ? [e.kind, e.place, e.time && clock(e.time), e.memo] : [e.memo];
     p.append(el('small', '', sub.filter(Boolean).join(' · ')));
+    if (live(e) && e.title.indexOf('생명의 삶') >= 0) p.append(word(e.date, '말씀 보기'));
     li.append(d, p);
     if (live(e)) { const s = el('div', 'seg'); pair(s, e); li.append(s); }
     else li.append(el('span', e.kind === '휴무' ? '' : 'tbd', e.kind === '휴무' ? '' : '날짜 미정'));
